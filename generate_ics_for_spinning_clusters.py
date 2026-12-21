@@ -1299,7 +1299,7 @@ class TiroInitialConditionSampler:
         theorem of the co-rotating frame is 2T + U_self - 2 U_ext = 0 with T
         the co-rotating kinetic energy, and it is equivalent, up to the small
         tidal part, to the inertial 2K + U_self = 0 that the files satisfy to
-        a few parts in 1e4.
+        a few parts in 1e3.
 
         Why the velocities are not rescaled as well
         -------------------------------------------
