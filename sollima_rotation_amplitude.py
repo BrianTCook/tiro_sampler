@@ -78,8 +78,11 @@ The 1D dispersions
 ``sigma_1d``   global 1D dispersion, sqrt of the mean over all particles and
                all three components of the squared velocity about the bulk
                velocity.  It includes ordered rotation, so it is
-               sqrt(2 K / 3 M) = sqrt(1/6) in Henon units up to the mass
-               weighting.  Ratio ``A_over_sigma1d``.
+               sqrt(2 K / 3 M) up to the mass weighting.  That is close to
+               sqrt(1/6) in Henon units but not equal to it: the files fix
+               U_self = -1/2, not K, so K is the model's own kinetic energy,
+               0.250-0.251.  Nothing here assumes a value.  Ratio
+               ``A_over_sigma1d``.
 
 Rotational kinetic-energy fraction xi
 -------------------------------------
@@ -114,7 +117,7 @@ models.
 
 Usage
 -----
-    python sollima_rotation_amplitude.py                 # both paper IC sets
+    python sollima_rotation_amplitude.py                 # the set the driver scripts wrote
     python sollima_rotation_amplitude.py DIR [DIR ...]   # any tiro_ics_*/seed* trees
     python sollima_rotation_amplitude.py --n-views 20 --legacy
 
@@ -134,15 +137,14 @@ import pandas as pd
 from scipy.optimize import minimize
 from scipy.spatial import cKDTree
 
-# Root of the companion paper repository; override with SPINNING_GCS_PAPER_DIR.
-_PAPER_DIR = os.path.join(os.environ.get(
-    "SPINNING_GCS_PAPER_DIR",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
-                 "spinning_gcs_paper")), "")
-DEFAULT_BASE_DIRS = (
-    _PAPER_DIR + "sep1_tiro_ics_subdir/",
-    _PAPER_DIR + "sep16_tiro_ics_subdir/",
-)
+# Where the generated IC set lives: by default the directory get_cluster_ics.sh
+# and get_ngc5466_ics.sh write to, next to this script.  Override with the
+# TIRO_ICS_DIR environment variable, or pass directories on the command line.
+_ICS_DIR = os.path.join(os.environ.get(
+    "TIRO_ICS_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                 "dec14_tiro_ics_subdir")), "")
+DEFAULT_BASE_DIRS = (_ICS_DIR, )
 
 # particles.csv is headerless; columns 2 and 4..9 are m, x, y, z, vx, vy, vz.
 _PARTICLE_COLS = (2, 4, 5, 6, 7, 8, 9)

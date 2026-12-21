@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Collate TIRO IC runs (tiro_ics_*/seed*/) into a LaTeX summary table."""
+"""Collate TIRO IC runs (tiro_ics_*/seed*/) into a LaTeX summary table.
+
+    python collate_ics_table.py              # the set the driver scripts wrote
+    python collate_ics_table.py DIR [DIR ...]
+
+Each DIR holds tiro_ics_*/seed*/ trees as written by
+generate_ics_for_spinning_clusters.py.  The table goes to stdout, one row per
+model, averaged over its realisations.
+"""
 
 import csv
 import glob
@@ -14,19 +22,14 @@ from scipy.spatial import cKDTree
 
 from host_potential import make_host
 
-# The run sets that go into the table, in the order they should appear.
-# Root of the companion paper repository; override with SPINNING_GCS_PAPER_DIR.
-_PAPER_DIR = os.path.join(os.environ.get(
-    "SPINNING_GCS_PAPER_DIR",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
-                 "spinning_gcs_paper")), "")
-BASE_DIRS = (
-    _PAPER_DIR + "sep1_tiro_ics_subdir/",
-    _PAPER_DIR + "sep16_tiro_ics_subdir/",
-)
-# Only for runs old enough to predate the m_gc columns; anything current
-# carries its own mass, since --M_GC is a swept parameter.
-_FALLBACK_M_GC_MSUN = 5.0e4
+# Where the generated IC set lives: by default the directory get_cluster_ics.sh
+# and get_ngc5466_ics.sh write to, next to this script.  Override with the
+# TIRO_ICS_DIR environment variable, or pass directories on the command line.
+_ICS_DIR = os.path.join(os.environ.get(
+    "TIRO_ICS_DIR",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                 "dec14_tiro_ics_subdir")), "")
+BASE_DIRS = (_ICS_DIR, )
 
 
 def _tidal_radius_pc(host_name, r_gal_kpc, m_gc_msun):
@@ -110,31 +113,33 @@ def _collect_one(pattern, dataset, dataset_order, rows):
     for seed_dir in sorted(glob.glob(pattern)):
         params_path = os.path.join(seed_dir, "parameters.csv")
         phys_path = os.path.join(seed_dir, "physical_units.csv")
+        henon_path = os.path.join(seed_dir, "henon_units.csv")
         particles_path = os.path.join(seed_dir, "particles.csv")
 
         if not all(
                 os.path.exists(p)
-                for p in (params_path, phys_path, particles_path)):
+                for p in (params_path, phys_path, henon_path,
+                          particles_path)):
             print(f"  skipping {seed_dir} (missing files)", file=sys.stderr)
             continue
 
         params = _read_csv_row(params_path)
         phys = _read_csv_row(phys_path)
 
+        # The realisation's own virial ratio in the units of particles.csv,
+        # where the length unit is chosen so that U_self = -1/2 and the
+        # velocity unit follows from it, so K is not imposed.
+        virial_ratio = float(_read_csv_row(henon_path)["K_over_abs_U_self"])
+
         print(f"  computing rot/disp for {seed_dir} ...", file=sys.stderr)
         rot_mean = _compute_rot_over_disp(particles_path)
 
-        # Older runs predate the host column; default to the Kepler point mass.
-        host_name = params.get("host", "kepler")
-        nu = float(params.get("nu", 3.0))
+        host_name = params["host"]
+        nu = float(params["nu"])
 
-        # The realised mass from physical_units.csv, which is the requested
-        # --M_GC to round-off (r_0 is solved for so that it is), falling back to
-        # parameters.csv and then to the old hard-wired value for runs that
-        # predate both columns.
-        m_gc_msun = float(
-            phys.get("m_gc_phys_msun")
-            or params.get("m_gc_msun") or _FALLBACK_M_GC_MSUN)
+        # The realised mass, which is the requested --M_GC to round-off (r_0 is
+        # solved for so that it is).
+        m_gc_msun = float(phys["m_gc_phys_msun"])
 
         r_tidal_pc = _tidal_radius_pc(host_name, float(params["r_gal_kpc"]),
                                       m_gc_msun)
@@ -142,10 +147,7 @@ def _collect_one(pattern, dataset, dataset_order, rows):
         r_hm_pc = float(phys["r_hm_pc"])
         tid_fill_ratio = np.log10(r_hm_pc / r_tidal_pc)
 
-        # rho_0 is an input, so parameters.csv is the primary source; it is
-        # echoed into physical_units.csv unchanged.
-        rho_0_msun_pc3 = float(
-            params.get("rho_0_msun_pc3") or phys["rho_0_msun_pc3"])
+        rho_0_msun_pc3 = float(params["rho_0_msun_pc3"])
 
         n_particles = int(float(params["n_particles"]))
         t_rh_gyr = _half_mass_relaxation_gyr(n_particles, r_hm_pc, m_gc_msun)
@@ -157,8 +159,10 @@ def _collect_one(pattern, dataset, dataset_order, rows):
             "r_hm_pc": r_hm_pc,
             "tid_fill_ratio": tid_fill_ratio,
             "rot_mean": rot_mean,
+            "virial_ratio": virial_ratio,
             "t_rh_gyr": t_rh_gyr,
             "m_gc_msun": m_gc_msun,
+            "n_particles": n_particles,
             "rho_0_msun_pc3": rho_0_msun_pc3,
             "r_gal_kpc": float(params["r_gal_kpc"]),
             "zeta": float(params["zeta"]),
@@ -173,8 +177,8 @@ def _collect_one(pattern, dataset, dataset_order, rows):
 
 
 # Everything here is a property of the model and its physical scales, which
-# every realisation of a configuration shares; only rot_mean is measured from
-# the particles and so varies with the seed.
+# every realisation of a configuration shares; only rot_mean and virial_ratio
+# are measured from the particles and so vary with the seed.
 _SEED_INDEPENDENT = ("r_hm_pc", "tid_fill_ratio", "t_rh_gyr", "r_tidal_pc",
                      "sigma_0_kms", "epsilon")
 
@@ -205,9 +209,18 @@ def average_over_realisations(rows):
         out["rot_mean"] = float(rot.mean())
         out["rot_stdev"] = float(rot.std(ddof=1)) if rot.size > 1 else 0.0
         out["n_seeds"] = rot.size
+        vir = np.array([m["virial_ratio"] for m in members], dtype=float)
+        out["virial_ratio"] = float(vir.mean())
+        out["virial_ratio_stdev"] = (float(vir.std(ddof=1))
+                                     if vir.size > 1 else 0.0)
         out.pop("seed", None)
         averaged.append(out)
     return averaged
+
+
+def _table_order(r):
+    """Densest progenitor first (compact, puffy, NGC 5466), then r_gal, zeta."""
+    return (-r["rho_0_msun_pc3"], r["r_gal_kpc"], r["zeta"])
 
 
 def _fixed(val, decimals=2):
@@ -219,14 +232,15 @@ def _fixed(val, decimals=2):
 
 
 def format_latex_table(rows):
-    r"""booktabs table; requires \usepackage{booktabs} in the document."""
-    rows.sort(key=lambda r: (r.get("dataset_order", 0), r["r_gal_kpc"],
-                             r["zeta"]))
+    r"""booktabs table; requires \usepackage{booktabs} and graphicx in the document."""
+    rows.sort(key=_table_order)
 
-    header = " & ".join([
+    # Column labels are rotated by the \rot macro defined inside the table.
+    header = " & ".join(r"\rot{" + label + "}" for label in [
         r"$r_{\mathrm{hm}}$ [pc]",
         r"$\log_{10}(r_{\mathrm{hm}}/r_{t})$",
         r"$\langle v_{\phi}/\sigma_{\rm local}\rangle$",
+        r"$K/|U_{\rm self}|$",
         r"$t_{\rm rh}$ [Gyr]",
         r"$r'_{\rm init}$ [kpc]",
         r"$M_{\rm GC}$ [$10^{4}\,M_{\odot}$]",
@@ -236,24 +250,31 @@ def format_latex_table(rows):
     lines = [
         r"\begin{table}",
         r"  \centering",
-        r"  \caption{Summary of TIRO initial conditions, each row averaged "
-        r"over its realisations. "
-        r"$\rho_{0}$ is the central mass density of the model and "
-        r"$M_{\rm GC}$ its total mass; together they set the length scale, "
-        r"so $r_{\mathrm{hm}} \propto (M_{\rm GC}/\rho_{0})^{1/3}$ while the "
-        r"tidal filling ratio $r_{\mathrm{hm}}/r_{t}$ depends on $\rho_{0}$ "
-        r"alone.}",
+        r"  \caption{A summary of cluster models, where each row is averaged "
+        r"over its realizations. The model's central mass density is "
+        r"$\rho_{0}$ and the total mass is $M_{\rm GC}$. This sets the length "
+        r"scale such that "
+        r"${r_{\mathrm{hm}}\!\propto\!(M_{\rm GC}/\rho_{0})^{1/3}}$, while "
+        r"the tidal filling ratio $r_{\mathrm{hm}}/r_{t}$ depends on "
+        r"$\rho_{0}$ alone.}",
         r"  \label{tab:tiro_ics}",
-        r"  \begin{tabular}{ccccccc}",
+        r"  \footnotesize",
+        r"  \setlength{\tabcolsep}{1pt}",
+        r"  \newcommand{\rot}[1]{\rotatebox{60}{#1}}",
+        r"  \begin{tabular}{cccccccc}",
         r"    \toprule",
         f"    {header} \\\\",
         r"    \midrule",
     ]
 
+    # Every value is TIRO's own for that model; K/|U_self| is the realised
+    # virial ratio of the particle files (see _collect_one).
     for r in rows:
+        virial = f"{r['virial_ratio']:.3f}"
         lines.append(f"    {r['r_hm_pc']:.2f} & "
                      f"{r['tid_fill_ratio']:.2f} & "
                      f"{_fixed(r['rot_mean'])} & "
+                     f"{virial} & "
                      f"{r['t_rh_gyr']:.2f} & "
                      f"{r['r_gal_kpc']:.2f} & "
                      f"{r['m_gc_msun'] / 1e4:g} & "
@@ -268,7 +289,7 @@ def format_latex_table(rows):
 
 
 def main():
-    rows = collect_runs(BASE_DIRS)
+    rows = collect_runs(sys.argv[1:] or BASE_DIRS)
     if not rows:
         print("No tiro_ics_* directories found.", file=sys.stderr)
         sys.exit(1)
@@ -276,12 +297,13 @@ def main():
     averaged = average_over_realisations(rows)
     print(f"\n  {len(rows)} realisations -> {len(averaged)} configurations",
           file=sys.stderr)
-    for r in sorted(averaged,
-                    key=lambda x: (x["dataset_order"], x["r_gal_kpc"],
-                                   x["zeta"])):
-        print(f"    {r['dataset']:24s} r_gal={r['r_gal_kpc']:5.1f} "
+    for r in sorted(averaged, key=_table_order):
+        print(f"    M_GC={r['m_gc_msun']:.3g} rho_0={r['rho_0_msun_pc3']:g} "
+              f"r_gal={r['r_gal_kpc']:5.1f} "
               f"zeta={r['zeta']:+8.2f}  <v_phi/sigma> = "
-              f"{r['rot_mean']:+.4f} +/- {r['rot_stdev']:.4f} "
+              f"{r['rot_mean']:+.4f} +/- {r['rot_stdev']:.4f}  "
+              f"K/|U_self| = {r['virial_ratio']:.4f} +/- "
+              f"{r['virial_ratio_stdev']:.4f} "
               f"({r['n_seeds']} seeds)",
               file=sys.stderr)
     print(file=sys.stderr)

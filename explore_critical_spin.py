@@ -72,10 +72,6 @@ reads high: binned against the model, the particle sigma profile sits 1.4x above
 sigma(psi) in the ninth radial decile and 1.8x in the tenth, while agreeing to
 3% inside the half-mass radius.  Those outer bins are exactly the ones that
 dominate <r/sigma>.
-
-This supersedes plot_tiro_parameter_space.py, which plotted the same competition
-through r_hm omega_crit / <sigma> -- a ratio of averages rather than the average
-of the ratio -- on the critical curve at a single rho_0.
 """
 
 import argparse
@@ -123,7 +119,7 @@ def rotation_support(psi_central, epsilon, zeta, nu):
     Both averages are taken over the actual TIRO model at this (Psi, epsilon,
     zeta, nu) -- density, dispersion and the shape of the boundary all carry the
     first-order tidal and centrifugal distortion, rather than the epsilon -> 0
-    spherical King limit this used to assume.  For Psi = 3 at r_gal = 5 kpc,
+    spherical King limit.  For Psi = 3 at r_gal = 5 kpc,
     rho_0 = 100, that raises <r/sigma> from 2.654 to 2.778 (+4.7%): the tidal
     bulge adds mass at large radius, where sigma is small and r/sigma is
     therefore largest, and the spherical limit misses exactly that.

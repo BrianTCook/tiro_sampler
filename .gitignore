@@ -7,3 +7,8 @@ tiro_ics_*/
 particles.csv
 parameters.csv
 physical_units.csv
+henon_units.csv
+particle_energies.csv
+sampling_warnings.csv
+
+.DS_Store

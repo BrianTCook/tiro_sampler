@@ -156,8 +156,7 @@ Inside a constant-density core a satellite is tidally *protected*.
 :func:`jacobi_radius` returns ``inf`` there rather than pretending otherwise.
 
 **L1 vs L2.** They are equidistant only at leading order; the asymmetry enters
-at O(r_J/R) through Phi_h'''(R), *not* at O(m/M_host) as previously claimed
-here.  For the MW host with m = 2e5 Msun that is a real but small effect --
+at O(r_J/R) through Phi_h'''(R), *not* at O(m/M_host).  For the MW host with m = 2e5 Msun that is a real but small effect --
 r_J/R = 1.7% at 5 kpc, and the solved offset (L2 - L1)/r_J is 0.40% there
 (0.64% at 3 kpc, 0.23% at 10 kpc), a few tenths of a parsec.  Using L1 alone
 remains the right simplification, now for the right reason.
@@ -274,13 +273,11 @@ from scipy.optimize import brentq, minimize
 # kpc (km/s)^2 / Msun -- positions in kpc, velocities in km/s, masses in Msun.
 #
 # Taken from astropy's CODATA constant rather than written out as a literal, so
-# that every G in this project is the same number.  It used to be the rounded
-# 4.30091e-6, which differs from CODATA by 1.7e-6 relative -- nothing on its own,
-# but ``generate_ics_for_spinning_clusters`` builds Phi_GC with astropy's G and
-# adds it to a Phi_host and an A built with this one, and a single Phi_eff
-# should not be assembled from two different gravitational constants.  With them
-# unified, that module's round-trip check against the helpers here comes back at
-# machine zero instead of 5e-4 (km/s)^2.
+# that every G in this project is the same number.  A rounded literal such as
+# 4.30091e-6 differs from CODATA by 1.7e-6 relative -- nothing on its own, but
+# ``generate_ics_for_spinning_clusters`` adds its own Phi_GC to a Phi_host and
+# an A built with this constant, and a single Phi_eff should not be assembled
+# from two different gravitational constants.
 #
 # astropy is imported here for this constant alone; the module is otherwise
 # float-only and does not need units at runtime.
@@ -299,8 +296,7 @@ NEWTON_G = float(
 # compare against it if gala is ever updated.  The check is cheap: nu computed
 # here from the mass profile and host_potential.nu computed by gala from the
 # Hessian agree to 1e-14 over 0.2-100 kpc, and the two Omega agree to 1e-15 --
-# they used to differ by 2e-6, which was this module's rounded G against
-# astropy's, and is gone now that NEWTON_G is taken from astropy.
+# which requires NEWTON_G to be astropy's G, as it is.
 #
 # NFW: ``NFW_M`` is the characteristic mass M_s = 4 pi rho_s r_s^3, gala's ``m``
 # parameter, so that
@@ -1120,8 +1116,7 @@ def escape_reference(r_gc, v_gc, m_cluster, ell=None):
     which :func:`jacobi_energy` subtracts so that E_J = 0 is the escape
     threshold; the cluster-to-L1 distance; and the rotating frame's Omega.
 
-    ``ell``: cluster-to-L1 distance in kpc.  ``None`` (the default, and the
-    historical behaviour) re-derives it from the point-mass force balance in
+    ``ell``: cluster-to-L1 distance in kpc.  ``None`` (the default) re-derives it from the point-mass force balance in
     :func:`l1_distance`.  Pass KRIOS's tabulated ``r_tidal`` -- via
     :func:`load_tidal_radius` / :func:`tidal_radius_at` -- to use the run's own
     Pfeffer et al. (2018) boundary instead.

@@ -1,10 +1,10 @@
 # Building TIRO initial conditions in the full MilkyWayPotential2022
 
-2026-11-04. What it would take for `generate_ics_for_spinning_clusters.py` to accept the full MW2022
+What it would take for `generate_ics_for_spinning_clusters.py` to accept the full MW2022
 potential, disk included, instead of its spherical part, and what that would and would not buy for the
 NGC 5466 runs.
 
-## 1. What TIRO takes from the host today, and why the host must be spherical
+## 1. What TIRO takes from the host, and why the host must be spherical
 
 TIRO (Arditi & Varri 2025) is a King model in equilibrium under the quadratic perturbing potential
 
@@ -32,7 +32,7 @@ diagonal form:
 - The density envelope and the mass integrals (`_prepare_shells`, `_compute_dimless_mass_rhm_sigma`,
   `NBody.py`) integrate one octant and multiply by 8, which assumes the model is even in x, y and z.
 
-So the KRIOS runs today orbit in the full MW2022 (`HOST_POTENTIAL_TO_USE=1`) with initial conditions
+So the N-body runs orbit in the full MW2022 with initial conditions
 that are equilibria of a different, spherical host at a fiducial radius.
 
 ## 2. What the disk changes
@@ -73,7 +73,7 @@ Omega is only 0.36 of the local circular Omega_c; and the radial term grows by a
 -5 Gyr in the co-moving frame gives (r, phi, L) diagonals of about (+3.0, +1.0, -0.95) with r-phi
 couplings of 0.15, which is not a Hill tensor of any host. The disk matters most where the
 cluster is stripped: over the catalogue orbit its share of ||T||_F has median 0.17 and reaches 0.8 at the
-8 kpc pericentre (`ngc5466_krios/outputs/ngc5466_orbit_summary.txt`).
+8 kpc pericentre.
 
 So for the NGC 5466 runs the disk is a second-order correction to an approximation whose first-order error
 is the eccentric, precessing orbit. For a run on a circular midplane orbit inside the disk, by contrast,
@@ -88,7 +88,7 @@ control, with the submodule pointer moved to it). Changes in `TIRO.py`, all driv
 coefficient 1 by c_z, default 1:
 
 - `Model.param` gains a fifth entry `c_z`; `Model([psi, eps, zeta, nu])` must keep working and give
-  today's models bit for bit (that is the regression test).
+  the present models bit for bit (that is the regression test).
 - `tidal_harmonics`: with `-nu x^2 + c_z z^2 = r^2 [ (c_z - nu)/3 + (2 c_z + nu)/3 P2(cos theta)
   - (nu/2) sin^2 theta cos 2 phi ]`, the coefficients become `T00 = -3 sqrt(pi) (nu - c_z) r^2`,
   `T20 = 3 sqrt(pi/5) (2 c_z + nu) r^2`, `T22` unchanged.
@@ -126,8 +126,8 @@ What has to change beyond bookkeeping:
 - The octant integrals in the sampler and in `NBody.py` must become full-sphere integrals, and the
   rejection envelope in `_prepare_shells` must sample theta over [0, pi] and phi over [0, 2 pi): the model
   is no longer even in x, y, z. This is the main surgery.
-- Where the tensor comes from is a modeling choice, not a code question. The planner
-  (`ngc5466_krios/plan_ngc5466_ics.py`) already evaluates the full-MW2022 Hessian along the orbit. The
+- Where the tensor comes from is a modeling choice, not a code question. The full-MW2022 Hessian can be
+  evaluated anywhere along the orbit. The
   instantaneous tensor at t = -5 Gyr is the only one that is a Hill tensor of anything; it comes with the
   local Omega_c of 5.1 km/s/kpc rather than the orbit-averaged 9.4 used now, so eps falls by a
   factor 3.4 and zeta_crit changes with it. The orbit-averaged tensor is not Hill-like (section 2b) and

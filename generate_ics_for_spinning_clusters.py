@@ -4,6 +4,20 @@
 Samples phase-space ICs for rotating, tidally perturbed King models and writes
 them in Henon units alongside measured rotation kinematics.
 
+Units of particles.csv
+----------------------
+particles.csv is the physical TIRO model under a single change of units: G = 1,
+total mass 1, and one length unit chosen per realisation so that the
+realisation's self-gravitational energy is U_self = -1/2 (virial radius 1).
+The velocity unit is not chosen; it follows from the length unit as
+sqrt(G M_GC / L).  The kinetic energy is therefore whatever the model has, and
+K is close to but not exactly 1/4 (K/|U_self| is 0.500-0.502 for the models
+of the paper, largest for the most tidally filled).  The two factors, the G
+they were built with and the realised energies are written per realisation to
+``henon_units.csv``; multiplying the file's positions and velocities by them
+returns the physical model in pc and km/s.  See
+:meth:`TiroInitialConditionSampler._rescale_to_henon_units`.
+
 The degree of asynchronism zeta = omega^2/Omega^2 - 1 is set either directly
 with --zeta (-1 is non-rotating, 0 is synchronous with the orbit, positive is
 super-synchronous) or with --zeta_max, which spins the cluster as fast as it can
@@ -85,10 +99,16 @@ Outputs, per realisation
                            :meth:`TiroInitialConditionSampler._jacobi_energies`.
 ``parameters.csv``,        the model's inputs and its derived physical scales,
 ``physical_units.csv``     including the constants the E_tilde columns are
-                           divided by.
-
-This supersedes generate_ics_at_fixed_zeta.py, a clone of this script that
-carried only the --zeta half.
+                           divided by.  physical_units.csv is a property of
+                           the model and identical across its seeds.
+``henon_units.csv``        the change of units behind this realisation's
+                           particles.csv (pc per length unit, km/s per velocity
+                           unit, the G used) and its realised K, U_self and
+                           U_ext.  Differs from seed to seed.
+``sampling_warnings.csv``  written in the model directory, one level above the
+                           seeds, only if a realisation's density envelope was
+                           exceeded during sampling.  See
+                           :func:`report_envelope_violations`.
 """
 
 import argparse
@@ -124,6 +144,12 @@ from jacobi_escape import (NEWTON_G, barycentre_fraction, corotation_potential,
                            critical_energy, plane_potential_maximum,
                            tilde_energy)
 
+# The one gravitational constant behind the Henon velocity unit, in
+# pc (km/s)^2 / Msun.  It is astropy's G, the same constant vel_scale_inv_kms is
+# built with and the one jacobi_escape.NEWTON_G is taken from, and it is written
+# to henon_units.csv so a consumer never has to guess which G was used.
+_G_PC_KMS2_MSUN = float(G_apy.to_value(u.pc * (u.km / u.s)**2 / u.Msun))
+
 _DEFAULT_M_GC = 2.0e5
 _DEFAULT_RHO_0 = 1e2
 _DEFAULT_R_GAL = 10.0
@@ -146,8 +172,13 @@ _ZETA_SAFETY = 0.99
 # the margin applied to the resulting maximum.  See _prepare_shells: the
 # envelope has to bound rho over the whole shell or the rejection sampling
 # silently stops being rejection sampling.
-_SHELL_ANGLE_SAMPLES = 24
+_SHELL_ANGLE_SAMPLES = 384
 _SHELL_ENVELOPE_SAFETY = 1.05
+# (theta, phi) of the x, y and z axes, probed in every shell in addition to the
+# random directions: the density at fixed radius peaks on the tidal (x) axis,
+# sharply so in the outer shells, and random directions alone miss that peak.
+_SHELL_AXIS_DIRECTIONS = ((np.pi / 2.0, 0.0), (np.pi / 2.0, np.pi / 2.0),
+                          (0.0, 0.0))
 
 
 @njit(parallel=True, fastmath=True)
@@ -388,12 +419,11 @@ def assert_jacobi_surface_closed(model, zeta):
     is bound, positive means the psi = 0 surface has opened past the L1 saddle
     and the edge of the model is already outside it.
 
-    This used to test whether ``Model.tidal_radius()`` raised.  That worked by
-    accident -- its brentq bracket [r_trunc, 200] misses the saddle once fast
-    rotation has pulled L1 inside r_trunc -- and it could only ever answer
-    yes/no.  E_J answers with a number, and it is the same number
-    :func:`critical_spin.critical_zeta` is the root of, so the check and the
-    search cannot disagree about where zeta_crit is.
+    ``Model.tidal_radius()`` is not used for this: its brentq bracket
+    [r_trunc, 200] misses the saddle once fast rotation has pulled L1 inside
+    r_trunc, and it can only answer yes or no.  E_J answers with a number, and
+    it is the same number :func:`critical_spin.critical_zeta` is the root of,
+    so the check and the search cannot disagree about where zeta_crit is.
     """
     r_l1 = l1_radius(model)
     e_j = boundary_jacobi_energy(model, r_l1=r_l1)
@@ -408,7 +438,7 @@ def assert_jacobi_surface_closed(model, zeta):
 
 
 class TiroInitialConditionSampler:
-    """Sample TIRO ICs and rescale to Henon units."""
+    """Sample TIRO ICs and convert them to Henon units."""
 
     def __init__(
         self,
@@ -697,10 +727,8 @@ class TiroInitialConditionSampler:
         # NOTE: this is the TRUNCATION radius (where psi = 0 along the
         # spherical zeroth-order solution), not the tidal/Jacobi radius, which
         # would be model.tidal_radius(). It is exported below under both the
-        # correctly named key "r_trunc_pc" and the historical (misnamed) key
-        # "r_tidal_pc"; the latter is kept because it is read by
-        # ../krios_python/python_scripts/get_v_phi_plots.py and by
-        # collate_ics_table.py, so renaming it would break both.
+        # correctly named key "r_trunc_pc" and the misnamed key "r_tidal_pc",
+        # which downstream analysis scripts read.
         r_trunc_phys = self.model.r_trunc * self.r_king
         m_gc_phys = (dens_norm * self.total_mass_dimless * self.r_king**3).to(
             u.Msun)
@@ -784,26 +812,23 @@ class TiroInitialConditionSampler:
     def _prepare_shells(self):
         """Build the radial shells and the density envelope the sampler needs.
 
-        Rejection sampling into shells is only correct if two conditions hold
-        together, and the previous version of this method broke both.
+        Rejection sampling into shells is only correct if three conditions
+        hold together.
 
         1. ``rho_max_in_shell[k]`` must bound rho over the **whole** shell --
            every radius in it and every direction -- because
            :meth:`_sample_positions` proposes a radius anywhere in the shell and
-           accepts with probability ``rho/rho_max_in_shell[k]``.  It used to be
-           measured at the shell's midpoint only, varying the angles.  With rho
-           falling steeply outward and shells a factor 3.16 wide (10 shells,
-           geometrically spaced over five decades), the true rho at the inner
-           edge exceeded that "maximum" by up to a factor of 31, so every
-           proposal inside the midpoint was accepted unconditionally and the
-           inner part of each shell was massively over-weighted.  The realised
-           profile came out far more centrally concentrated than the model:
-           M(<0.27 r_trunc) was 0.70 of the mass against the model's 0.51.
-
-           Note this was a *radial* failure, not an angular one, so it was
-           independent of zeta and just as large for a non-rotating model as for
-           a maximally spinning one -- 31.01 against 31.14 at zeta = -1 and 0.
-           Asphericity never entered.
+           accepts with probability ``rho/rho_max_in_shell[k]``.  rho falls
+           steeply outward, so a bound taken at the shell's midpoint is exceeded
+           at its inner edge, every proposal inside the midpoint is accepted
+           unconditionally, and the realised profile comes out more centrally
+           concentrated than the model.  This is a radial requirement and holds
+           for a non-rotating model as much as for a spinning one.  rho
+           decreases outward along every ray of a King-type model, so the
+           envelope is taken at the shell's inner edge; a few interior radii
+           are checked as well so that a non-monotonic ray would be caught
+           rather than silently violating the bound.  The shells are narrow (a
+           factor ~1.12 in radius), which keeps the acceptance rate high.
 
         2. The shell must be proposed with probability proportional to
            ``V_k rho_max_in_shell[k]``, not to ``V_k <rho>_k``.  Only then does
@@ -811,17 +836,23 @@ class TiroInitialConditionSampler:
            proposal weight and leave P(land in shell k) proportional to
            ``V_k <rho>_k``, which is the mass.  Weighting by ``V_k <rho>_k``
            instead leaves a residual factor ``<rho>_k/rho_max_k`` that varies
-           from shell to shell.  On its own this one is mild -- for a nearly
-           spherical model the ratio is close to the constant 1/safety and
-           divides out -- which is presumably why it survived.
+           from shell to shell.
 
-        rho decreases outward along every ray of a King-type model, so the
-        envelope is taken at the shell's inner edge; a few interior radii are
-        checked as well so that a non-monotonic ray would be caught rather than
-        silently violating the bound.
+        3. The angular maximum has to be found, not hoped for.  At fixed radius
+           psi, and so rho, peaks on the tidal (x) axis: -a_pert is largest
+           there for any zeta >= -1 and nu > 0, and the cluster's own response
+           has the same sign.  In the outer shells of a tidally filling model
+           the peak is a narrow needle -- rho is already zero in most other
+           directions -- which random directions alone miss: with 24 of them
+           and a 1.05 margin the on-axis density exceeds the envelope by
+           1.1-1.9 for the zeta = -1 model at 3 kpc and by factors of 5 to
+           several thousand in the outermost shells of its 0.999 zeta_crit
+           counterpart, leaving the tidal tips under-populated, and 384
+           directions still leave 1.4-1.7.  So the principal axes are probed
+           explicitly in every shell, and 384 random directions remain as a
+           guard for anything the axes do not capture.
         """
-        # Shells are now narrow enough that the envelope is not wasteful: a
-        # factor ~1.12 in radius rather than 3.16, so <rho>/rho_max stays close
+        # Narrow shells, a factor ~1.12 in radius, so <rho>/rho_max stays close
         # to 1 and the acceptance rate with it.
         n_shells = max(int(np.ceil(1e-3 * self.n)), 100)
 
@@ -845,6 +876,10 @@ class TiroInitialConditionSampler:
                 [0.0, 0.1, 0.35]) * (r_edges[i + 1] - r_edges[i])
             rho_max = 0.0
             for r in probe_radii:
+                for theta, phi in _SHELL_AXIS_DIRECTIONS:
+                    rho = self._get_rho(
+                        np.array([self._get_psi(float(r), theta, phi)]))[0]
+                    rho_max = max(rho, rho_max)
                 for _ in range(_SHELL_ANGLE_SAMPLES):
                     theta = np.arccos(self.rng.uniform(-1.0, 1.0))
                     phi = self.rng.uniform(0.0, 2.0 * np.pi)
@@ -890,9 +925,9 @@ class TiroInitialConditionSampler:
             print("  -> Sampling velocities from distribution function...")
         self._sample_velocities()
 
-        # Before the rescale, which mutates self.pos and self.vel in place:
-        # the energies need the sampled positions in King radii and the sampled
-        # velocities in TIRO units, both of which it rescales away.
+        # Before the change of units, which mutates self.pos and self.vel in
+        # place: the energies are computed from the sampled positions in King
+        # radii and the sampled velocities in TIRO units.
         self.energies = self._jacobi_energies()
 
         if self.verbose:
@@ -904,8 +939,17 @@ class TiroInitialConditionSampler:
                   f"{n_pos} particle(s) with E_tilde > 0")
 
         if self.verbose:
-            print("  -> Rescaling to Henon units...")
+            print("  -> Converting to Henon units...")
         self._rescale_to_henon_units()
+
+        if self.verbose:
+            h = self.henon
+            print(f"      1 length unit   = {h['pc_per_length_unit']:.6f} pc")
+            print(f"      1 velocity unit = "
+                  f"{h['kms_per_velocity_unit']:.6f} km/s")
+            print(f"      K = {h['K']:.6f}, U_self = {h['U_self']:.6f}, "
+                  f"U_ext = {h['U_ext']:+.6f}, "
+                  f"K/|U_self| = {h['K_over_abs_U_self']:.6f}")
 
         if self.verbose:
             print("  -> Measuring rotation-over-dispersion kinematics...")
@@ -935,6 +979,9 @@ class TiroInitialConditionSampler:
         p_phi = np.zeros(self.n)
         p_psi = np.zeros(self.n)
         resample = np.ones(self.n, dtype=bool)
+        # Largest rho/rho_max met in this realisation; stays 0 if the envelope
+        # held.  Reset here so one seed's violation is not carried to the next.
+        self.envelope_violation = 0.0
         while np.any(resample):
             n_rem = int(resample.sum())
             idx = self.rng.choice(len(self.shell_probs),
@@ -955,14 +1002,15 @@ class TiroInitialConditionSampler:
             # The envelope must bound rho everywhere in the shell.  If it does
             # not, ratio > 1 and those proposals are accepted unconditionally --
             # which is no longer rejection sampling, and silently biases the
-            # profile toward wherever the envelope is violated.  This used to
-            # happen at ratios up to 31; see _prepare_shells.  Cheap to check,
+            # profile toward wherever the envelope is violated; see
+            # _prepare_shells.  Cheap to check,
             # and a failure here is a real distributional error rather than a
-            # tolerance issue, so it is worth being loud about.
+            # tolerance issue.  It is recorded per realisation here and
+            # reported once for the whole set of realisations by
+            # report_envelope_violations, not once per seed.
             worst = float(ratio.max()) if ratio.size else 0.0
             if worst > 1.0:
-                self._envelope_violation = max(
-                    getattr(self, "_envelope_violation", 0.0), worst)
+                self.envelope_violation = max(self.envelope_violation, worst)
             accept = self.rng.random(n_rem) < ratio
             indices = np.where(resample)[0][accept]
             p_r[indices] = r_c[accept]
@@ -971,17 +1019,6 @@ class TiroInitialConditionSampler:
             self.p_psi = p_psi
             self.p_psi[indices] = psi_c[accept]
             resample[indices] = False
-        worst = getattr(self, "_envelope_violation", 0.0)
-        if worst > 1.0:
-            warnings.warn(
-                f"density envelope violated during position sampling: "
-                f"rho/rho_max reached {worst:.2f} > 1, so those proposals were "
-                f"accepted unconditionally and the sampled radial profile is "
-                f"biased toward where the violation occurred.  Raise "
-                f"_SHELL_ENVELOPE_SAFETY or the shell count in "
-                f"_prepare_shells.",
-                RuntimeWarning,
-                stacklevel=2)
         self.pos = spherical_to_cartesian(p_r, p_theta, p_phi).T
 
     def _sample_velocities(self):
@@ -1068,14 +1105,13 @@ class TiroInitialConditionSampler:
         where it physically should -- through the stars themselves, which a
         rotating DF gives more azimuthal velocity and hence larger E_J.
 
-        An earlier version took E_J from TIRO's psi instead, which is cheaper
-        (O(N), no pair sum) but wrong for zeta != 0: TIRO's psi is built in the
-        frame co-rotating with the cluster's *figure* at omega, so its saddle
-        moves inward as (nu + zeta)^(-1/3) -- 23 pc against 85 pc at
-        0.999 zeta_crit -- while Eq. (5)'s does not move at all.  Dividing one
-        by the other made E_tilde a ratio of quantities defined against
-        different saddles.  Computing Eq. (2) directly removes the seam rather
-        than papering over it, and costs one O(N^2) pair sum.
+        E_J is not taken from TIRO's psi, although that would be cheaper (O(N),
+        no pair sum), because it is wrong for zeta != 0: TIRO's psi is built in
+        the frame co-rotating with the cluster's *figure* at omega, so its
+        saddle moves inward as (nu + zeta)^(-1/3) -- 23 pc against 85 pc at
+        0.999 zeta_crit -- while Eq. (5)'s does not move at all, and E_tilde
+        would become a ratio of quantities defined against different saddles.
+        Eq. (2) is computed directly, at the cost of one O(N^2) pair sum.
 
         Phi_GC is the realisation's **own** self-potential, summed pair by pair
         by :func:`calc_specific_potential_numba` -- not the model's analytic
@@ -1116,12 +1152,10 @@ class TiroInitialConditionSampler:
             E_tilde = 0   the star can reach L1 and leave
             E_tilde = 1   it can reach A, the maximum of Phi_eff on the plane
 
-        These are not the anchors of
-        ``../krios_python/python_scripts/initial_energy_distributions.py``,
-        whose ``e`` normalises a cluster-frame energy E_GC by a calibrated
-        tidal-boundary constant and puts its escape boundary at e = -1.
-        Applying that script's ``e > -1`` cut to this column, or this file's
-        ``E_tilde > 0`` to that one, would be meaningless.
+        These are not the anchors of a cluster-frame energy E_GC normalised by
+        a tidal-boundary constant, a convention that puts the escape boundary
+        at e = -1.  A cut written for one of the two normalisations is
+        meaningless when applied to the other.
         """
         m_gc_msun = self.phys["m_gc_phys_msun"]
 
@@ -1156,14 +1190,10 @@ class TiroInitialConditionSampler:
         _, r_a_kpc, phi_a_rad = self._plane_max
 
         # --- Phi_GC: the realisation's own self-potential, exactly ------------
-        # jacobi_escape's G rather than astropy's, in pc (km/s)^2 / Msun --
-        # self.pos is in King radii and r_king is in pc at this point, before
-        # _rescale_to_henon_units.  The two G values differ by 1.7e-6 relative,
-        # which is nothing on its own but would be the only term in Phi_eff not
-        # sharing a gravitational constant with the Phi_host, A and E_crit it is
-        # added to.  Using one G makes the whole effective potential internally
-        # consistent and drops the round-trip check against jacobi_escape's own
-        # helpers from 5e-4 (km/s)^2 to machine zero.
+        # jacobi_escape's G, in pc (km/s)^2 / Msun -- self.pos is in King radii
+        # and r_king is in pc at this point, before _rescale_to_henon_units.
+        # NEWTON_G is astropy's G, so Phi_GC shares one gravitational constant
+        # with Phi_host, A, E_crit and the Henon velocity unit.
         g_pc = NEWTON_G * 1e3
         pos_pc = self.pos * self.r_king.value
         m_particle = np.full(self.n, m_gc_msun / self.n)
@@ -1232,34 +1262,101 @@ class TiroInitialConditionSampler:
         return {"E_J_kms2": e_j, "E_tilde": e_tilde}
 
     def _rescale_to_henon_units(self):
-        # Self-gravity PE (per-pair ~ 1/r, so rescales as 1/A under pos *= A).
-        u_s = -float(calc_pe_numba(self.pos, self.masses))
-        # External tidal+centrifugal PE (a_pert ~ r^2, so rescales as A^2).
-        u_e = float(
-            calc_external_pe_numba(self.pos, self.masses, self.phys["epsilon"],
-                                   self.zeta, self.nu))
-        # Require U_total(new) = -u_s/A + u_e*A^2 = -1/2, i.e.
-        #     u_e*A^3 + (1/2)*A - u_s = 0.
-        # Select the root nearest A = 2*u_s (the u_e -> 0 self-gravity limit).
-        if abs(u_e) < 1e-14 * max(u_s, 1.0):
-            A = 2.0 * u_s
-        else:
-            roots = np.roots([u_e, 0.0, 0.5, -u_s])
-            real_pos = [
-                r.real for r in roots
-                if abs(r.imag) < 1e-10 * max(abs(r.real), 1.0) and r.real > 0.0
-            ]
-            if not real_pos:
-                warnings.warn(
-                    "External PE too strong for Henon rescaling: no positive "
-                    "real root. Falling back to self-gravity-only convention.")
-                A = 2.0 * u_s
-            else:
-                A = min(real_pos, key=lambda x: abs(x - 2.0 * u_s))
+        """Convert the sampled model to Henon units with one change of units.
 
-        self.pos *= A
-        ke = 0.5 * np.sum(self.masses * np.sum(self.vel**2, axis=1))
-        self.vel /= np.sqrt(4.0 * ke)
+        On entry ``self.pos`` is in King radii and ``self.vel`` in TIRO
+        velocity units (inertial, cluster-centred).  Their physical values are
+        ``pos * r_king_pc`` and ``vel / sqrt(vel_scale_inv_kms)``, which is what
+        :meth:`_jacobi_energies` uses and is the model TIRO built.  This method
+        expresses that same model in units with G = 1 and M_GC = 1.  Those two
+        conditions leave exactly one free number, the length unit L:
+
+            L       chosen so that the realisation's self-gravitational energy
+                    is U_self = -1/2, i.e. its virial radius is 1;
+            V       = sqrt(G M_GC / L), not chosen.
+
+        So ``pos_pc = pos_file * L`` and ``vel_kms = vel_file * V`` hold
+        particle by particle, and both factors are recorded in
+        ``self.henon`` (written to henon_units.csv) together with the G that V
+        was built with.  A consumer using a different G should rebuild V from
+        L and M_GC with its own constant, or use the recorded V directly.
+
+        Nothing is imposed on the velocities.  K comes out near 1/4 because
+        the model is in equilibrium, not because it is set: K/|U_self| is the
+        model's own virial ratio, and it exceeds 1/2 slightly where the tide
+        matters.  The external energy does not enter the normalisation at all;
+        it is reported, in the same units, as
+
+            U_ext       = sum_i m_i Phi_pert(r_i), with
+                          Phi_pert = (Omega^2/2)[-zeta(x^2+y^2) + z^2 - nu x^2];
+            U_ext_tidal   its zeta = 0 part, the host tide plus the orbital
+                          centrifugal term;
+            U_ext_async   the rest, -(1/2)(omega^2 - Omega^2)(x^2 + y^2).
+
+        Phi_pert is a potential of the frame co-rotating with the cluster's
+        figure, while K here is inertial.  These are diagnostics, and
+        2K + U_self + U_ext is not a virial sum in either frame.  The virial
+        theorem of the co-rotating frame is 2T + U_self - 2 U_ext = 0 with T
+        the co-rotating kinetic energy, and it is equivalent, up to the small
+        tidal part, to the inertial 2K + U_self = 0 that the files satisfy to
+        a few parts in 1e4.
+
+        Why the velocities are not rescaled as well
+        -------------------------------------------
+        Setting K = 1/4 in addition to a potential energy of -1/2 would need a
+        second, independent factor, and two independent factors are not a
+        change of units: they alter the ratio of the model's velocity scale to
+        its length scale.  For these models the size of that alteration would
+        depend on the spin (up to 0.4% in velocity for the fastest rotators if
+        U_ext were included in the potential energy), which would put a
+        spurious offset between spinning models and their non-rotating
+        controls.
+        """
+        r_king_pc = float(self.phys["r_king_pc"])
+        m_gc_msun = float(self.phys["m_gc_phys_msun"])
+        kms_per_tiro_velocity = 1.0 / np.sqrt(
+            float(self.phys["vel_scale_inv_kms"]))
+
+        # Self-gravity energy with G = 1, M = 1 and lengths in King radii; it
+        # goes as 1/length, so 2 |U_self| King-radius units make U_self = -1/2.
+        u_self_king = float(calc_pe_numba(self.pos, self.masses))
+        length_factor = -2.0 * u_self_king
+        pc_per_length_unit = r_king_pc / length_factor
+        kms_per_velocity_unit = np.sqrt(_G_PC_KMS2_MSUN * m_gc_msun /
+                                        pc_per_length_unit)
+        velocity_factor = kms_per_tiro_velocity / kms_per_velocity_unit
+
+        # External energy in TIRO units (velocity^2, lengths in King radii),
+        # evaluated before the positions change; velocity_factor^2 takes any
+        # specific energy from TIRO units to Henon units.
+        eps = self.phys["epsilon"]
+        u_ext = float(
+            calc_external_pe_numba(self.pos, self.masses, eps, self.zeta,
+                                   self.nu))
+        u_ext_tidal = float(
+            calc_external_pe_numba(self.pos, self.masses, eps, 0.0, self.nu))
+        energy_factor = velocity_factor**2
+
+        self.pos *= length_factor
+        self.vel *= velocity_factor
+
+        ke = float(0.5 * np.sum(self.masses * np.sum(self.vel**2, axis=1)))
+        u_self = u_self_king / length_factor
+        self.henon = {
+            "pc_per_length_unit": pc_per_length_unit,
+            "kms_per_velocity_unit": kms_per_velocity_unit,
+            "msun_per_mass_unit": m_gc_msun,
+            "myr_per_time_unit": float(
+                (pc_per_length_unit * u.pc /
+                 (kms_per_velocity_unit * u.km / u.s)).to_value(u.Myr)),
+            "G_pc_kms2_per_msun": _G_PC_KMS2_MSUN,
+            "K": ke,
+            "U_self": u_self,
+            "U_ext": u_ext * energy_factor,
+            "U_ext_tidal": u_ext_tidal * energy_factor,
+            "U_ext_async": (u_ext - u_ext_tidal) * energy_factor,
+            "K_over_abs_U_self": ke / abs(u_self),
+        }
 
     def _measure_rotation(self):
         X, Y, _ = self.pos.T
@@ -1357,6 +1454,14 @@ class TiroInitialConditionSampler:
         pd.DataFrame([self.phys]).to_csv(self.out_dir / "physical_units.csv",
                                          index=False)
 
+        # Kept out of physical_units.csv on purpose: that file describes the
+        # model and is identical across seeds (collate_ics_table.py checks
+        # this), while these numbers belong to one realisation.  Full precision,
+        # so the factors undo the change of units to rounding.
+        pd.DataFrame([{"seed": seed, **self.henon}]).to_csv(
+            self.out_dir / "henon_units.csv", index=False,
+            float_format="%.17g")
+
         df_particles = pd.DataFrame({
             "id": np.arange(1, self.n + 1),
             "k": 0.0,
@@ -1388,6 +1493,9 @@ class TiroInitialConditionSampler:
         # to it.  Coordinates here are the same Henon-unit values in the same
         # row order, so "id" joins the two files and a row-order bug shows up as
         # a coordinate mismatch rather than silently misattributing energies.
+        # henon_units.csv holds the factors that take those coordinates back to
+        # pc and km/s; the energy columns are physical and were computed before
+        # the change of units, so they do not depend on its normalisation.
         # The two files round differently -- "%.12f" there against "%.12g" here
         # -- so a correct join agrees to ~5e-12 rather than bit-for-bit; a real
         # mismatch is O(1) and cannot be confused with that.
@@ -1405,6 +1513,40 @@ class TiroInitialConditionSampler:
         }).to_csv(self.out_dir / "particle_energies.csv",
                   index=False,
                   float_format="%.12g")
+
+
+def report_envelope_violations(model_dir, violations):
+    """Catalogue density-envelope violations for one set of realisations.
+
+    ``violations`` maps seed -> largest rho/rho_max met while sampling that
+    realisation (see :meth:`TiroInitialConditionSampler._sample_positions`).
+    If any exceeded 1 they are written to ``sampling_warnings.csv`` in
+    ``model_dir`` and a single warning is issued for the set; the realisations
+    themselves are kept.  No file means the envelope held for every seed.
+    Returns the catalogue path, or None.
+    """
+    bad = {seed: worst for seed, worst in violations.items() if worst > 1.0}
+    if not bad:
+        return None
+    path = Path(model_dir) / "sampling_warnings.csv"
+    pd.DataFrame({
+        "seed": list(bad),
+        "warning": "density_envelope_violated",
+        "max_rho_over_rho_max": list(bad.values()),
+    }).to_csv(path, index=False)
+    listing = ", ".join(f"seed {seed}: {worst:.2f}"
+                        for seed, worst in bad.items())
+    warnings.warn(
+        f"density envelope violated in {len(bad)} of {len(violations)} "
+        f"realisation(s) of {Path(model_dir).name} (largest rho/rho_max -- "
+        f"{listing}).  Proposals above the envelope were accepted "
+        f"unconditionally, so those regions are under-sampled in the "
+        f"realisations listed.  Catalogued in {path}; raise "
+        f"_SHELL_ENVELOPE_SAFETY, _SHELL_ANGLE_SAMPLES or the shell count in "
+        f"_prepare_shells to remove it.",
+        RuntimeWarning,
+        stacklevel=2)
+    return path
 
 
 def main():
@@ -1487,9 +1629,11 @@ def main():
         verbose=args.verbose,
     )
 
+    envelope_violations = {}
     for i in range(args.n_real):
         seed = 42 + i * 100
         sampler.generate_realization(seed)
+        envelope_violations[seed] = sampler.envelope_violation
 
         lz = (sampler.pos[:, 0] * sampler.vel[:, 1] -
               sampler.pos[:, 1] * sampler.vel[:, 0])
@@ -1508,6 +1652,9 @@ def main():
                   f"{k['rot_over_disp_stdev_uncertainty']:.4f}")
 
         sampler.save_realization(seed)
+
+    # One message for the whole set, after every realisation is written.
+    report_envelope_violations(sampler.out_dir.parent, envelope_violations)
 
     if args.verbose:
         print("\nDone.")

@@ -49,7 +49,6 @@ real omission, not a rounding, and the models built here are the spherical
 approximation to the Milky Way rather than the Milky Way.
 """
 
-import warnings
 
 import numpy as np
 from astropy import units as u
@@ -245,9 +244,9 @@ class SphericalMW2022Host(_GalaHost):
 
     The components are read off the gala potential rather than re-declared here,
     so the parameters track whatever gala ships and cannot drift out of sync.
-    Previously only the halo was used, which understates Phi' badly inside a few
-    kpc: at R = 3 kpc the bulge and nucleus carry a large share of the enclosed
-    mass, so both Omega^2 (hence epsilon) and nu were wrong there.
+    All three matter: the halo alone understates Phi' badly inside a few kpc,
+    where the bulge and nucleus carry a large share of the enclosed mass, and
+    both Omega^2 (hence epsilon) and nu would be wrong there.
     """
 
     name = "mw2022_sph"
@@ -270,26 +269,9 @@ class SphericalMW2022Host(_GalaHost):
 
 _HOSTS = {"kepler": KeplerHost, "mw2022_sph": SphericalMW2022Host}
 
-# Runs generated before the bulge and nucleus were added recorded host = "nfw"
-# in parameters.csv.  Resolving that to the current host keeps the analysis
-# scripts running over those directories, but it is not the potential those ICs
-# were built in, hence the warning.
-_DEPRECATED_HOSTS = {"nfw": "mw2022_sph"}
-
-
 def make_host(name):
     """Return a host-potential instance for name in {'kepler', 'mw2022_sph'}."""
     key = str(name).lower()
-    if key in _DEPRECATED_HOSTS:
-        replacement = _DEPRECATED_HOSTS[key]
-        warnings.warn(
-            f"host '{key}' is deprecated and resolves to '{replacement}': the "
-            "NFW-only host has been replaced by all spherical components of "
-            "MilkyWayPotential2022 (halo + bulge + nucleus).  Anything "
-            f"recorded as '{key}' was built without the bulge and nucleus.",
-            DeprecationWarning,
-            stacklevel=2)
-        key = replacement
     try:
         return _HOSTS[key]()
     except KeyError:
