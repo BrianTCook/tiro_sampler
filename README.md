@@ -184,7 +184,20 @@ git submodule update --init --recursive
 Scripts that need TIRO do `import tiro_path` before `from TIRO import Model`;
 no `PYTHONPATH` fiddling is required as long as the submodule is populated.
 
-To move the submodule to a newer TIRO:
+The submodule is pinned on purpose to TIRO commit `25eb23a` (9 February 2026),
+the version that generated the initial conditions, so a fresh clone reproduces
+them. Later TIRO commits (through 5 November 2026) tighten the Poisson-solver
+tolerances and store the solution as a Chebyshev series. For the ten models
+here that changes `zeta_crit` by at most 1.7e-4 (relative), the dimensionless
+mass by at most 2e-6 and the cluster boundary on the tidal axis by at most
+0.15%, and the spinning models stay below the critical spin (0.9989 to 0.9992
+of the newer `zeta_crit`).
+
+Those commits also rename two `Model` methods that this repository calls:
+`global_solution` became `global_potential` and `external_gradient` became
+`external_dr`. Moving the pin therefore needs those calls updated in
+`generate_ics_for_spinning_clusters.py`, `critical_spin.py` and
+`explore_critical_spin.py` first:
 
 ```sh
 git -C TIRO fetch origin && git -C TIRO checkout origin/main
